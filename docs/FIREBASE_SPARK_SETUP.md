@@ -38,7 +38,7 @@ The Firebase Web App configuration is public client configuration, not an Admin 
 
 ## 4. Manual UPI membership in Spark mode
 
-The published plans are ₹49 for 30 days and ₹499 for 365 days. The app creates a pending `paymentRequests/{UTR}` document. The owner must verify the transaction independently in the merchant bank/UPI app, then update the request status and create/update `memberships/{uid}` in the Firebase Console.
+The published plans are ₹49 for 90 days (3 months). The app creates a pending `paymentRequests/{UTR}` document. The owner must verify the transaction independently in the merchant bank/UPI app, then update the request status and create/update `memberships/{uid}` in the Firebase Console.
 
 The browser is intentionally unable to approve a payment or write a membership entitlement. Do not approve based on a screenshot or UTR alone. Do not give customers project-owner access.
 
