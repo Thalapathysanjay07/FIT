@@ -37,8 +37,8 @@ service cloud.firestore {
         ])
         && request.resource.data.userId == request.auth.uid
         && (
-          (request.resource.data.planCode == 'monthly' && request.resource.data.amountPaise == 4900)
-          || (request.resource.data.planCode == 'yearly' && request.resource.data.amountPaise == 49900)
+          request.resource.data.planCode == 'quarterly'
+          && request.resource.data.amountPaise == 4900
         )
         && request.resource.data.utr is string
         && request.resource.data.utr.size() >= 8
