@@ -16,7 +16,7 @@ Set `VITE_USE_FIREBASE_AUTH=true` and configure the Firebase Web App variables l
 
 Firebase mode uses Firebase Authentication for accounts and Firestore for user profile, app-state snapshot, activity, payment requests and membership records. The app stores some UI state in localStorage and syncs the `fit-*` keys to the signed-in user's Firestore document.
 
-The Spark-compatible UPI flow is manual: ₹49 / 30 days or ₹499 / 365 days. A user submits a UTR as a pending Firestore request. The owner verifies the actual bank/UPI transaction and updates payment/membership documents in Firebase Console. Client code cannot grant Premium.
+The Spark-compatible UPI flow is manual: ₹49 / 90 days (3 months). A user submits a UTR as a pending Firestore request. The owner verifies the actual bank/UPI transaction and updates payment/membership documents in Firebase Console. Client code cannot grant Premium.
 
 **Spark limitations:** no Cloud Functions are used. Payment approval is manual; there are no trusted scheduled jobs; Firebase-mode FIT Coach uses on-device guidance rather than hosted generative AI; browser notifications are not a complete push service. Read the setup guide before deployment.
 
