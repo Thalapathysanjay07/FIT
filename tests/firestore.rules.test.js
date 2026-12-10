@@ -98,14 +98,13 @@ describe("FIT Firestore security rules", () => {
     }));
   });
 
-  it("accepts the published monthly and yearly pending payment amounts only", async () => {
+  it("accepts only the published quarterly pending payment amount", async () => {
     const db = env.authenticatedContext("user-a").firestore();
-    const monthly = { userId: "user-a", planCode: "monthly", amountPaise: 4900, utr: "123456789012", status: "pending", createdAt: new Date().toISOString() };
-    await assertSucceeds(setDoc(doc(db, "paymentRequests/123456789012"), monthly));
-    const yearly = { userId: "user-a", planCode: "yearly", amountPaise: 49900, utr: "123456789013", status: "pending", createdAt: new Date().toISOString() };
-    await assertSucceeds(setDoc(doc(db, "paymentRequests/123456789013"), yearly));
-    await assertFails(setDoc(doc(db, "paymentRequests/999999999999"), { ...monthly, utr: "999999999999", amountPaise: 5000 }));
-    await assertFails(setDoc(doc(db, "paymentRequests/999999999998"), { ...yearly, utr: "999999999998", amountPaise: 4900 }));
+    const quarterly = { userId: "user-a", planCode: "quarterly", amountPaise: 4900, utr: "123456789012", status: "pending", createdAt: new Date().toISOString() };
+    await assertSucceeds(setDoc(doc(db, "paymentRequests/123456789012"), quarterly));
+    await assertFails(setDoc(doc(db, "paymentRequests/999999999999"), { ...quarterly, utr: "999999999999", amountPaise: 5000 }));
+    await assertFails(setDoc(doc(db, "paymentRequests/999999999998"), { ...quarterly, utr: "999999999998", amountPaise: 49900 }));
+    await assertFails(setDoc(doc(db, "paymentRequests/999999999997"), { ...quarterly, utr: "999999999997", planCode: "monthly" }));
   });
 
   it("keeps payment requests private to their owner", async () => {
