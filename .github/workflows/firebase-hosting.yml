@@ -1,10 +1,20 @@
 name: Deploy FIT to Firebase Hosting
-# Rebuild after refreshing Firebase web configuration secrets
+# Deploy production only from main; web SDK settings are injected at build time.
 
 on:
   push:
     branches:
-      - fit/firebase-production-hardening
+      - main
+    paths:
+      - "src/**"
+      - "public/**"
+      - "package.json"
+      - "package-lock.json"
+      - "firebase.json"
+      - "firestore.rules"
+      - "vite.config.js"
+      - "index.html"
+      - ".github/workflows/firebase-hosting.yml"
   workflow_dispatch:
 
 permissions:
