@@ -1,4 +1,4 @@
-import { EmailAuthProvider, deleteUser, reauthenticateWithCredential } from "firebase/auth";
+import { EmailAuthProvider, GoogleAuthProvider, deleteUser, reauthenticateWithCredential, reauthenticateWithPopup } from "firebase/auth";
 import { deleteDoc, getDocs, query, where, writeBatch } from "firebase/firestore";
 import { doc, getDoc, setDoc } from "firebase/firestore";
 import { firebaseAuth, firestoreDb } from "./firebase.js";
@@ -135,7 +135,7 @@ function WalkingTracker({onToast}){
    localStorage.setItem("fit-step-source","Manual");
    onToast?.("Steps added");
  }
- async function syncStepsToAccount(){
+ async function syncStepsToAccount({quiet=false}={}){
    try{
      if(import.meta.env.VITE_USE_FIREBASE_AUTH==="true"){
        const user=firebaseAuth?.currentUser;
@@ -153,9 +153,21 @@ function WalkingTracker({onToast}){
        const data=await response.json().catch(()=>({}));
        if(!response.ok)throw new Error(data.error||"Could not sync walking activity.");
      }
-     onToast?.("Walking activity synced to your FIT account");
-   }catch(error){setStatus(error.message||"Sign in to sync activity to your FIT account.");}
+     if(!quiet)onToast?.("Walking activity synced to your FIT account");
+     return true;
+   }catch(error){
+     if(!quiet)setStatus(error.message||"Sign in to sync activity to your FIT account.");
+     return false;
+   }
  }
+ useEffect(()=>{
+   const signedIn=import.meta.env.VITE_USE_FIREBASE_AUTH==="true"
+     ? Boolean(firebaseAuth?.currentUser&&firestoreDb)
+     : Boolean(localStorage.getItem("fit-token"));
+   if(!signedIn)return;
+   const timer=setTimeout(()=>{syncStepsToAccount({quiet:true});},30000);
+   return()=>clearTimeout(timer);
+ },[steps,target,date]);
  return <div className="feature-page walking-page">
    <div className="section-heading"><div><div className="eyebrow">DAILY ACTIVITY</div><h2>Walking Tracker</h2><p className="muted">Your daily movement, synced with supported health apps and fitness bands.</p></div><span className="feature-tag"><Footprints size={14}/> {source}</span></div>
    <section className="panel walking-main">
@@ -195,7 +207,6 @@ export default function FeatureHub({page,onToast,onSignOut,user,goal,level,onGoa
  const toggleSession=async(day)=>{
   const key=todayKey()+"-"+day;const wasDone=!!completed[key];
   setCompleted(v=>({...v,[key]:!v[key]}));
-  onToast?.(wasDone?"Workout marked incomplete":"Workout completed");
   try{
    if(import.meta.env.VITE_USE_FIREBASE_AUTH==="true"){
     const user=firebaseAuth?.currentUser;if(!user||!firestoreDb)throw new Error("Please sign in to Firebase again.");
@@ -209,7 +220,11 @@ export default function FeatureHub({page,onToast,onSignOut,user,goal,level,onGoa
     const response=await fetch(`${import.meta.env.VITE_API_URL||""}/api/activity/workout`,{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${localStorage.getItem("fit-token")}`},body:JSON.stringify({date:todayKey()})});
     if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||"Workout saved locally; server sync is unavailable.");}
    }
-  }catch(error){onToast?.(error.message||"Workout saved locally; sync unavailable.");}
+   onToast?.(wasDone?"Workout marked incomplete":"Workout completed");
+  }catch(error){
+   setCompleted(v=>({...v,[key]:wasDone}));
+   onToast?.(error.message||"Workout could not be synced. Your previous completion state was restored.");
+  }
  };
  const exportData=async()=>{try{
   const localData=Object.fromEntries(Object.keys(localStorage).filter(k=>k.startsWith("fit-")&&k!=="fit-token").map(k=>[k,read(k,null)]));
@@ -237,7 +252,7 @@ export default function FeatureHub({page,onToast,onSignOut,user,goal,level,onGoa
   const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
   const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="fit-my-data.json";a.click();URL.revokeObjectURL(url);onToast?.("Your FIT data export is ready");
  }catch(error){onToast?.(error.message||"Could not export FIT data.");}};
- const deleteAccount=async()=>{const password=window.prompt("Enter your account password to permanently delete your FIT account and synced data.");if(password===null)return;if(!password)return onToast?.("Password is required");try{if(import.meta.env.VITE_USE_FIREBASE_AUTH==="true"){const user=firebaseAuth?.currentUser;if(!user||!firestoreDb||!user.email)throw new Error("Please sign in with an email/password account before deleting.");await reauthenticateWithCredential(user,EmailAuthProvider.credential(user.email,password));const collections=["paymentRequests","activityDays","activityNotifications"];const refs=[];for(const name of collections){const snap=await getDocs(query(collection(firestoreDb,name),where("userId","==",user.uid)));snap.docs.forEach(d=>refs.push(d.ref));}refs.push(doc(firestoreDb,"users",user.uid),doc(firestoreDb,"userData",user.uid),doc(firestoreDb,"memberships",user.uid));for(let i=0;i<refs.length;i+=400){const batch=writeBatch(firestoreDb);refs.slice(i,i+400).forEach(ref=>batch.delete(ref));await batch.commit();}await deleteUser(user);}else{const response=await fetch(`${import.meta.env.VITE_API_URL||""}/api/account`,{method:"DELETE",headers:{"Content-Type":"application/json",Authorization:`Bearer ${localStorage.getItem("fit-token")}`},body:JSON.stringify({password})});const body=await response.json().catch(()=>({}));if(!response.ok)throw new Error(body.error||"Account deletion failed");}for(let i=localStorage.length-1;i>=0;i--){const key=localStorage.key(i);if(key?.startsWith("fit-"))localStorage.removeItem(key);}window.location.reload()}catch(error){onToast?.(error.message||"Account deletion failed. Please sign in again and retry.");}};
+ const deleteAccount=async()=>{const firebaseMode=import.meta.env.VITE_USE_FIREBASE_AUTH==="true";const currentUser=firebaseMode?firebaseAuth?.currentUser:null;const usesGoogle=Boolean(currentUser?.providerData.some(provider=>provider.providerId==="google.com"));const password=usesGoogle?"":window.prompt("Enter your account password to permanently delete your FIT account and synced data.");if(!usesGoogle&&password===null)return;if(!usesGoogle&&!password)return onToast?.("Password is required");try{if(firebaseMode){const user=currentUser;if(!user||!firestoreDb||!user.email)throw new Error("Please sign in again before deleting your account.");if(usesGoogle){await reauthenticateWithPopup(user,new GoogleAuthProvider());}else{if(!password)throw new Error("Password is required.");await reauthenticateWithCredential(user,EmailAuthProvider.credential(user.email,password));}const collections=["paymentRequests","activityDays","activityNotifications"];const refs=[];for(const name of collections){const snap=await getDocs(query(collection(firestoreDb,name),where("userId","==",user.uid)));snap.docs.forEach(d=>refs.push(d.ref));}refs.push(doc(firestoreDb,"users",user.uid),doc(firestoreDb,"userData",user.uid),doc(firestoreDb,"memberships",user.uid));for(let i=0;i<refs.length;i+=400){const batch=writeBatch(firestoreDb);refs.slice(i,i+400).forEach(ref=>batch.delete(ref));await batch.commit();}await deleteUser(user);}else{const response=await fetch(`${import.meta.env.VITE_API_URL||""}/api/account`,{method:"DELETE",headers:{"Content-Type":"application/json",Authorization:`Bearer ${localStorage.getItem("fit-token")}`},body:JSON.stringify({password})});const body=await response.json().catch(()=>({}));if(!response.ok)throw new Error(body.error||"Account deletion failed");}for(let i=localStorage.length-1;i>=0;i--){const key=localStorage.key(i);if(key?.startsWith("fit-"))localStorage.removeItem(key);}window.location.reload()}catch(error){onToast?.(error.message||"Account deletion failed. Please sign in again and retry.");}};
 
  if(page==="Walking Tracker")return <WalkingTracker onToast={onToast}/>;
  if(page==="Activity & Rewards")return <ActivityRewards onToast={onToast}/>;

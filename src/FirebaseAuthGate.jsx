@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Activity, ArrowRight, LockKeyhole, Mail, UserRound } from "lucide-react";
-import { createUserWithEmailAndPassword, onAuthStateChanged, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, updateProfile, EmailAuthProvider, reauthenticateWithCredential, deleteUser, sendEmailVerification, reload, GoogleAuthProvider, signInWithPopup } from "firebase/auth";
+import { createUserWithEmailAndPassword, onAuthStateChanged, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, updateProfile, EmailAuthProvider, reauthenticateWithCredential, reauthenticateWithPopup, deleteUser, sendEmailVerification, reload, GoogleAuthProvider, signInWithPopup } from "firebase/auth";
 import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, where, writeBatch } from "firebase/firestore";
 import App from "./App.jsx";
 import { firebaseAuth, firestoreDb, isFirebaseConfigured } from "./firebase.js";
@@ -33,7 +33,9 @@ export default function FirebaseAuthGate() {
       setChecking(false);
       return undefined;
     }
+    let authEvent = 0;
     return onAuthStateChanged(firebaseAuth, async (nextUser) => {
+      const eventId = ++authEvent;
       try {
         if (nextUser && !nextUser.emailVerified) {
           setVerificationEmail(nextUser.email || "");
@@ -45,6 +47,7 @@ export default function FirebaseAuthGate() {
           setVerificationEmail("");
           const profileRef = doc(firestoreDb, "users", nextUser.uid);
           const profileSnap = await getDoc(profileRef);
+          if (eventId !== authEvent) return;
           if (!profileSnap.exists()) {
             await setDoc(profileRef, {
               uid: nextUser.uid,
@@ -54,17 +57,20 @@ export default function FirebaseAuthGate() {
               updatedAt: new Date().toISOString()
             });
           }
+          if (eventId !== authEvent) return;
           const dataSnap = await getDoc(doc(firestoreDb, "userData", nextUser.uid));
+          if (eventId !== authEvent) return;
           hydrateFitnessData(dataSnap.exists() ? dataSnap.data().data : {});
         } else {
           localStorage.removeItem("fit-token");
         }
+        if (eventId !== authEvent) return;
         setUser(nextUser);
         setError("");
       } catch (e) {
-        setError(e.message || "Could not load your Firebase account.");
+        if (eventId === authEvent) setError(e.message || "Could not load your Firebase account.");
       } finally {
-        setChecking(false);
+        if (eventId === authEvent) setChecking(false);
       }
     });
   }, []);
@@ -122,12 +128,17 @@ export default function FirebaseAuthGate() {
       provider.setCustomParameters({ prompt: "select_account" });
       const credential = await signInWithPopup(firebaseAuth, provider);
       const googleUser = credential.user;
-      await setDoc(doc(firestoreDb, "users", googleUser.uid), {
+      const profileRef = doc(firestoreDb, "users", googleUser.uid);
+      const existingProfile = await getDoc(profileRef);
+      await setDoc(profileRef, {
         uid: googleUser.uid,
         name: googleUser.displayName || "FIT Member",
         email: googleUser.email || "",
         photoURL: googleUser.photoURL || "",
         provider: "google",
+        createdAt: existingProfile.exists()
+          ? existingProfile.data().createdAt || new Date().toISOString()
+          : new Date().toISOString(),
         updatedAt: new Date().toISOString()
       }, { merge: true });
     } catch (e) {
@@ -143,12 +154,27 @@ export default function FirebaseAuthGate() {
 
   async function resetPassword() {
     setError(""); setNotice("");
-    if (!email.trim()) { setError("Enter your email address first."); return; }
+    const address = email.trim();
+    if (!address) { setError("Enter your email address first."); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) {
+      setError("Enter a valid email address.");
+      return;
+    }
+    if (!isFirebaseConfigured || !firebaseAuth) {
+      setError("Password recovery is unavailable because Firebase is not configured.");
+      return;
+    }
     try {
-      await sendPasswordResetEmail(firebaseAuth, email.trim());
-      setNotice("Password reset email sent. Check your inbox.");
+      await sendPasswordResetEmail(firebaseAuth, address);
+      // Keep the message neutral so the screen does not reveal whether an account exists.
+      setNotice("If an account uses this email, a password reset link has been sent. Check your inbox and spam folder.");
     } catch (e) {
-      setError(e.message || "Could not send password reset email.");
+      const messages = {
+        "auth/invalid-email": "Enter a valid email address.",
+        "auth/too-many-requests": "Too many reset attempts. Please wait before trying again.",
+        "auth/network-request-failed": "Network error. Check your connection and try again."
+      };
+      setError(messages[e.code] || "Could not send the reset email. Please try again.");
     }
   }
 
@@ -162,9 +188,25 @@ export default function FirebaseAuthGate() {
         setNotice("Email is not verified yet. Open the latest verification email, then try again.");
         return;
       }
+      const verifiedUser = firebaseAuth.currentUser;
+      if (!verifiedUser) throw new Error("Please sign in again to continue.");
+      // Email verification does not always trigger a fresh auth-state event.
+      // Hydrate the verified account explicitly before mounting the app.
+      const profileRef = doc(firestoreDb, "users", verifiedUser.uid);
+      const profileSnap = await getDoc(profileRef);
+      if (!profileSnap.exists()) {
+        await setDoc(profileRef, {
+          uid: verifiedUser.uid,
+          name: verifiedUser.displayName || "FIT Member",
+          email: verifiedUser.email || "",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        });
+      }
+      const dataSnap = await getDoc(doc(firestoreDb, "userData", verifiedUser.uid));
+      hydrateFitnessData(dataSnap.exists() ? dataSnap.data().data : {});
       setVerificationEmail("");
-      setChecking(true);
-      setUser(firebaseAuth.currentUser);
+      setUser(verifiedUser);
     } catch (e) {
       setError(e.message || "Could not refresh email verification status.");
     } finally { setBusy(false); }
@@ -186,12 +228,19 @@ export default function FirebaseAuthGate() {
     const currentUser = firebaseAuth.currentUser;
     if (!currentUser.email) { setError("This account needs a supported reauthentication method before deletion."); return; }
     if (!window.confirm("Permanently delete your FIT account and its Firebase fitness data? This cannot be undone.")) return;
-    const currentPassword = window.prompt("Enter your account password to confirm deletion:");
-    if (!currentPassword) return;
+    const usesGoogle = currentUser.providerData.some((provider) => provider.providerId === "google.com");
+    const currentPassword = usesGoogle ? "" : window.prompt("Enter your account password to confirm deletion:");
+    if (!usesGoogle && !currentPassword) return;
     setBusy(true); setError(""); setNotice("");
     try {
-      const credential = EmailAuthProvider.credential(currentUser.email, currentPassword);
-      await reauthenticateWithCredential(currentUser, credential);
+      if (usesGoogle) {
+        // Google accounts must reauthenticate with Google, not an email/password
+        // credential that may not exist for this account.
+        await reauthenticateWithPopup(currentUser, new GoogleAuthProvider());
+      } else {
+        const credential = EmailAuthProvider.credential(currentUser.email, currentPassword);
+        await reauthenticateWithCredential(currentUser, credential);
+      }
       const ownedQueries = [
         query(collection(firestoreDb, "activityDays"), where("userId", "==", currentUser.uid)),
         query(collection(firestoreDb, "activityNotifications"), where("userId", "==", currentUser.uid)),
@@ -227,15 +276,42 @@ export default function FirebaseAuthGate() {
   }
 
   async function logout() {
-    await signOut(firebaseAuth);
-    localStorage.removeItem("fit-token");
-    hydrateFitnessData({});
+    const currentUser = firebaseAuth?.currentUser;
+    if (!currentUser || !firestoreDb) {
+      setError("Your Firebase session is unavailable. Please retry sign out.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      // Flush the latest locally stored fitness state before ending the session.
+      // This prevents the 15-second background sync interval from losing recent edits.
+      const data = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith("fit-") && key !== "fit-token") {
+          try { data[key] = JSON.parse(localStorage.getItem(key)); } catch { /* Ignore malformed legacy values. */ }
+        }
+      }
+      await setDoc(doc(firestoreDb, "userData", currentUser.uid), {
+        uid: currentUser.uid,
+        data,
+        updatedAt: new Date().toISOString()
+      });
+      await signOut(firebaseAuth);
+      localStorage.removeItem("fit-token");
+      hydrateFitnessData({});
+    } catch (e) {
+      setError(e.message || "Could not save your latest fitness data. You are still signed in.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   if (checking) return <div className="auth-loading"><Activity/> FIT</div>;
   if (user) {
     const profile = { id: user.uid, uid: user.uid, name: user.displayName || "FIT Member", email: user.email };
-    return <><div className="account-strip"><span>Signed in as <b>{profile.name}</b></span><button onClick={logout}>Sign out</button><button onClick={deleteAccount} disabled={busy}>Delete account</button></div><App user={profile} onSignOut={logout}/></>;
+    return <><div className="account-strip"><span>Signed in as <b>{profile.name}</b></span><button onClick={logout}>Sign out</button><button onClick={deleteAccount} disabled={busy}>Delete account</button></div><App key={user.uid} user={profile} onSignOut={logout}/></>;
   }
 
   if (verificationEmail && firebaseAuth?.currentUser && !firebaseAuth.currentUser.emailVerified) return <main className="auth-screen"><section className="auth-card"><div className="auth-brand"><span><Activity size={25}/></span> FIT<span className="auth-green">.</span></div><div className="auth-kicker">EMAIL VERIFICATION</div><h1>Verify your email.</h1><p>We sent a verification link to <b>{verificationEmail}</b>. Verify it before accessing your FIT account.</p>{error && <div className="auth-error">{error}</div>}{notice && <div className="auth-foot">{notice}</div>}<button className="auth-submit" disabled={busy} onClick={refreshEmailVerification}>{busy?"Checking…":"I've verified my email"}</button><button type="button" className="auth-switch" disabled={busy} onClick={resendVerification}>Resend verification email</button><button type="button" className="auth-switch" disabled={busy} onClick={logout}>Sign out</button></section></main>;
